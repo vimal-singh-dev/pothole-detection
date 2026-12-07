@@ -1,5 +1,5 @@
-const CACHE = "roadguard-v3";
-const ASSETS = ["/", "/data.js", "/app.js", "/manifest.json", "/dashboard"];
+const CACHE = "roadguard-v4";
+const ASSETS = ["/", "/app.js", "/manifest.json", "/dashboard"];
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();

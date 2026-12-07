@@ -11,7 +11,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 import requests
 import uvicorn
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
@@ -31,190 +30,6 @@ app = FastAPI(title="Road Condition & Pothole Monitoring System")
 
 PRESENCE_TTL_SECONDS = 25
 _active_clients: dict[str, dict] = {}
-_onnx_session = None
-
-DEFECT_META = {
-    0: {
-        "code": "D00",
-        "label": "Longitudinal Fracture",
-        "repair": "Hot-Pour Rubberized Crack Sealing",
-        "notes": "Linear wheel-path tensile fracture; seal before water ingress undermines sub-base.",
-        "base_depth": 2.4,
-        "rate_m2": 145,
-    },
-    1: {
-        "code": "D10",
-        "label": "Transverse Crack",
-        "repair": "Rout & Seal Polymer-Modified Bitumen",
-        "notes": "Thermal contraction joint separation; clean with compressed air and hot-seal.",
-        "base_depth": 2.1,
-        "rate_m2": 135,
-    },
-    2: {
-        "code": "D20",
-        "label": "Alligator Fatigue Cracking",
-        "repair": "Localized Milling & 50mm Hot-Mix Overlay",
-        "notes": "Interconnected fatigue mesh indicating sub-grade flexing under heavy axle loads.",
-        "base_depth": 4.8,
-        "rate_m2": 290,
-    },
-    3: {
-        "code": "D40",
-        "label": "Pothole Cavity",
-        "repair": "Full-Depth Infrared Asphalt Patch",
-        "notes": "Active structural pavement cavity posing immediate tire/suspension hazard.",
-        "base_depth": 8.2,
-        "rate_m2": 420,
-    },
-}
-
-
-def _get_onnx_session():
-    global _onnx_session
-    if _onnx_session is None:
-        model_path = STATIC_DIR / "models" / "best.onnx"
-        if not model_path.exists():
-            raise HTTPException(status_code=503, detail="ONNX model file not found")
-        _onnx_session = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
-    return _onnx_session
-
-
-def _nms_boxes(boxes: list[dict], iou_thresh: float = 0.45) -> list[dict]:
-    boxes = sorted(boxes, key=lambda b: b["confidence"], reverse=True)
-    kept = []
-    while boxes:
-        top = boxes.pop(0)
-        kept.append(top)
-        remaining = []
-        for b in boxes:
-            if b["cls"] == top["cls"]:
-                ix1 = max(top["px"]["x1"], b["px"]["x1"])
-                iy1 = max(top["px"]["y1"], b["px"]["y1"])
-                ix2 = min(top["px"]["x2"], b["px"]["x2"])
-                iy2 = min(top["px"]["y2"], b["px"]["y2"])
-                inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
-                a1 = (top["px"]["x2"] - top["px"]["x1"]) * (top["px"]["y2"] - top["px"]["y1"])
-                a2 = (b["px"]["x2"] - b["px"]["x1"]) * (b["px"]["y2"] - b["px"]["y1"])
-                union = a1 + a2 - inter
-                if union > 0 and (inter / union) > iou_thresh:
-                    continue
-            remaining.append(b)
-        boxes = remaining
-    return kept
-
-
-def _analyze_road_image(image_bytes: bytes, conf_thresh: float = 0.30) -> dict:
-    arr = np.frombuffer(image_bytes, np.uint8)
-    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-    if img is None:
-        raise HTTPException(status_code=400, detail="Invalid image payload")
-
-    h0, w0 = img.shape[:2]
-    scale = min(640.0 / w0, 640.0 / h0)
-    nw, nh = round(w0 * scale), round(h0 * scale)
-    pad_x, pad_y = (640 - nw) // 2, (640 - nh) // 2
-
-    canvas = np.full((640, 640, 3), 114, dtype=np.uint8)
-    canvas[pad_y : pad_y + nh, pad_x : pad_x + nw] = cv2.resize(img, (nw, nh))
-    inp = canvas[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
-
-    sess = _get_onnx_session()
-    input_name = sess.get_inputs()[0].name
-    out = sess.run(None, {input_name: inp[None]})[0][0]  # (8, 8400)
-
-    raw_boxes = []
-    scores = out[4:, :]
-    best_cls_arr = np.argmax(scores, axis=0)
-    best_score_arr = scores[best_cls_arr, np.arange(scores.shape[1])]
-    mask = best_score_arr >= conf_thresh
-
-    for idx in np.where(mask)[0]:
-        cls_id = int(best_cls_arr[idx])
-        score = float(best_score_arr[idx])
-        cx, cy, bw, bh = out[:4, idx]
-        x1 = max(0.0, min(float(w0), (float(cx - bw / 2) - pad_x) / scale))
-        y1 = max(0.0, min(float(h0), (float(cy - bh / 2) - pad_y) / scale))
-        x2 = max(0.0, min(float(w0), (float(cx + bw / 2) - pad_x) / scale))
-        y2 = max(0.0, min(float(h0), (float(cy + bh / 2) - pad_y) / scale))
-        if x2 <= x1 or y2 <= y1:
-            continue
-        raw_boxes.append({
-            "cls": cls_id,
-            "confidence": round(score * 100, 1),
-            "px": {"x1": round(x1, 1), "y1": round(y1, 1), "x2": round(x2, 1), "y2": round(y2, 1)},
-        })
-
-    kept = _nms_boxes(raw_boxes, iou_thresh=0.45)[:15]
-    detections = []
-    total_cost = 0
-    severity_penalty = 0
-
-    for i, b in enumerate(kept):
-        cls_id = b["cls"]
-        meta = DEFECT_META.get(cls_id, DEFECT_META[3])
-        nx1, ny1 = b["px"]["x1"] / w0, b["px"]["y1"] / h0
-        nx2, ny2 = b["px"]["x2"] / w0, b["px"]["y2"] / h0
-        rel_area = max(0.002, (nx2 - nx1) * (ny2 - ny1))
-
-        # Calibrated metric estimates from perspective road frame geometry
-        width_cm = round(max(18.0, min(220.0, (nx2 - nx1) * 340.0)), 1)
-        area_m2 = round(max(0.08, min(6.5, rel_area * 12.5)), 2)
-        depth_cm = round(meta["base_depth"] * (0.85 + min(0.8, rel_area * 4.5)), 1)
-
-        if cls_id == 3 and (area_m2 >= 0.45 or b["confidence"] >= 58):
-            sev = "Critical"
-            severity_penalty += 22
-        elif cls_id in (2, 3) and area_m2 >= 0.25:
-            sev = "Moderate"
-            severity_penalty += 12
-        else:
-            sev = "Minor"
-            severity_penalty += 6
-
-        est_cost = int(round(max(140, area_m2 * meta["rate_m2"] + (140 if sev == "Critical" else 60)) / 10.0) * 10)
-        total_cost += est_cost
-
-        detections.append({
-            "id": f"DET-{i + 1}",
-            "cls": cls_id,
-            "class_code": meta["code"],
-            "label": meta["label"],
-            "severity": sev,
-            "confidence": b["confidence"],
-            "bbox": {"x1": round(nx1, 4), "y1": round(ny1, 4), "x2": round(nx2, 4), "y2": round(ny2, 4)},
-            "px": b["px"],
-            "width_cm": width_cm,
-            "depth_cm": depth_cm,
-            "area_m2": area_m2,
-            "repair_method": meta["repair"],
-            "engineering_notes": meta["notes"],
-            "estimated_cost": est_cost,
-        })
-
-    # Environment / pavement context heuristics from image luminance & saturation
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    mean_v = float(hsv[:, :, 2].mean())
-    mean_s = float(hsv[:, :, 1].mean())
-    glare_ratio = float((hsv[:, :, 2] > 225).mean())
-    surface_state = "Surface Moisture / Glare Detected" if (glare_ratio > 0.08 or mean_s < 28) else "Dry Daylight Asphalt"
-    lighting = "Low-Light / Overcast" if mean_v < 95 else "Clear Daylight"
-    pci_score = max(18, min(97, 94 - severity_penalty)) if detections else 94
-
-    if detections:
-        top_det = max(detections, key=lambda d: ({"Critical": 3, "Moderate": 2, "Minor": 1}[d["severity"]], d["confidence"]))
-        rec_repair = top_det["repair_method"]
-    else:
-        rec_repair = "No Structural Repair Required — QA Cleared"
-
-    return {
-        "image_width": w0,
-        "image_height": h0,
-        "pci_score": pci_score,
-        "pavement_context": f"Bituminous Asphalt · {surface_state} · {lighting}",
-        "recommended_repair": rec_repair,
-        "total_estimated_cost": total_cost,
-        "detections": detections,
-    }
 
 DEMO_PRESETS = {
     "pothole_nh48_01.jpg": {"title": "NH-48 Deep Pothole Cluster", "tag": "D40 · Pothole", "lat": 28.4595, "lon": 77.0266, "location": "NH-48 Gurugram"},
@@ -225,7 +40,6 @@ DEMO_PRESETS = {
     "longitudinal_crack_01.jpg": {"title": "Longitudinal Lane Fracture", "tag": "D00 · Long. Crack", "lat": 26.9124, "lon": 75.7873, "location": "NH-52 Jaipur"},
     "longitudinal_crack_02.jpg": {"title": "Wheel-Path Longitudinal Crack", "tag": "D00 · Long. Crack", "lat": 17.3850, "lon": 78.4867, "location": "ORR Hyderabad"},
     "surface_wear_01.jpg": {"title": "Multi-Zone Surface Distress", "tag": "D20 · Surface Wear", "lat": 23.0225, "lon": 72.5714, "location": "SG Highway Ahmedabad"},
-    "repaired_qa_01.jpg": {"title": "Post-Repair QA Verification", "tag": "QA · Clean Surface", "lat": 28.6139, "lon": 77.2090, "location": "Civic Center Loop"},
     "highway_pothole_patrol.webm": {"title": "Highway Dashcam Patrol (NH-48)", "tag": "Video · 12 FPS", "lat": 28.4744, "lon": 77.0689, "location": "NH-48 Express Corridor"},
     "urban_arterial_scan.webm": {"title": "Urban Arterial Road Scan", "tag": "Video · 12 FPS", "lat": 12.9756, "lon": 77.6066, "location": "Central Arterial Bengaluru"},
 }
@@ -539,25 +353,6 @@ async def create_report(
 
     dispatch_authority_alert(incident)
     return {"status": "created", "incident": incident}
-
-
-@app.post("/api/detect")
-async def detect_road_defects(
-    image: UploadFile | None = File(None),
-    demo_url: str | None = Form(None),
-):
-    if image is not None:
-        raw_bytes = await image.read()
-    elif demo_url:
-        rel = demo_url.lstrip("/")
-        target = (STATIC_DIR / rel).resolve()
-        if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
-            raise HTTPException(status_code=404, detail="Demo image not found")
-        raw_bytes = target.read_bytes()
-    else:
-        raise HTTPException(status_code=400, detail="Provide an image file or demo_url")
-
-    return _analyze_road_image(raw_bytes)
 
 
 @app.post("/api/presence")
