@@ -1,0 +1,17 @@
+{
+  "NHAI": {
+    "name": "National Highways Authority of India (NHAI)",
+    "email": "nhai-alerts@example.gov.in",
+    "webhook_url": ""
+  },
+  "STATE_PWD": {
+    "name": "State Public Works Department (PWD)",
+    "email": "pwd-maintenance@example.gov.in",
+    "webhook_url": ""
+  },
+  "MUNICIPAL": {
+    "name": "Local Municipal Corporation / Road Dept",
+    "email": "municipal-roads@example.gov.in",
+    "webhook_url": ""
+  }
+}

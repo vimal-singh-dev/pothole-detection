@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RoadGuard AI — Authority Monitoring Portal</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    :root {
+      --bg: #060a13;
+      --surface: #0d1424;
+      --surface-2: #131d33;
+      --surface-3: #1b2845;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(148, 163, 184, 0.28);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --cyan: #38bdf8;
+      --emerald: #10b981;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 20px;
+      background: rgba(10, 15, 29, 0.92);
+      border-bottom: 1px solid var(--border);
+      z-index: 20;
+    }
+
+    .brand { display: flex; align-items: center; gap: 11px; }
+    .brand-icon {
+      width: 36px; height: 36px; border-radius: 10px;
+      background: linear-gradient(135deg, #2563eb, #06b6d4);
+      display: grid; place-items: center; font-weight: 800; color: #fff;
+    }
+    .brand h1 { font-size: 15px; font-weight: 700; }
+    .brand p { font-size: 12px; color: var(--muted); }
+
+    .kpi-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .stat-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--surface-2); border: 1px solid var(--border);
+      font-size: 12px; color: var(--muted);
+    }
+    .stat-pill strong { color: var(--text); font-variant-numeric: tabular-nums; }
+    .pulse-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: var(--emerald);
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+      70% { box-shadow: 0 0 0 7px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+
+    .nav-btn {
+      padding: 7px 13px; border-radius: 9px;
+      background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.32);
+      color: var(--cyan); text-decoration: none; font-size: 13px; font-weight: 600;
+    }
+    .nav-btn:hover { background: rgba(56, 189, 248, 0.22); }
+
+    .main-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.25fr 1fr;
+      min-height: 0;
+    }
+
+    @media (max-width: 1000px) {
+      body { height: auto; overflow: auto; }
+      .main-grid { grid-template-columns: 1fr; }
+      #map { height: 52vh !important; }
+    }
+
+    #map { height: 100%; width: 100%; background: #09101f; }
+
+    #sidebar {
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+
+    .toolbar {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      background: rgba(19, 29, 51, 0.55);
+    }
+
+    .toolbar input, .toolbar select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      outline: none;
+    }
+    .toolbar input { flex: 1; min-width: 150px; }
+
+    .scroll-area {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .section-hdr {
+      font-size: 12px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.06em; color: var(--muted);
+      display: flex; justify-content: space-between; align-items: center;
+      margin-top: 4px;
+    }
+
+    .card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px;
+      display: flex;
+      gap: 12px;
+      transition: 0.15s ease;
+    }
+    .card:hover { border-color: var(--border-strong); }
+    .card img {
+      width: 118px; height: 88px; object-fit: cover;
+      border-radius: 8px; cursor: pointer; background: #000; flex-shrink: 0;
+    }
+
+    .pill { font-size: 10px; padding: 2px 7px; border-radius: 99px; font-weight: 700; }
+    .CRITICAL { background: rgba(239, 68, 68, 0.2); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.4); }
+    .HIGH { background: rgba(249, 115, 22, 0.2); color: #fdba74; border: 1px solid rgba(249, 115, 22, 0.4); }
+    .MEDIUM { background: rgba(234, 179, 8, 0.18); color: #fde047; border: 1px solid rgba(234, 179, 8, 0.35); }
+    .LOW { background: rgba(59, 130, 246, 0.2); color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.4); }
+
+    .card-actions {
+      display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap;
+    }
+    .card select {
+      background: var(--bg); color: #fff; border: 1px solid var(--border-strong);
+      padding: 4px 8px; border-radius: 6px; font-size: 12px;
+    }
+    .mini-btn {
+      font-size: 11px; font-weight: 600; padding: 5px 9px; border-radius: 6px;
+      border: 1px solid var(--border-strong); background: var(--surface-3);
+      color: var(--text); cursor: pointer;
+    }
+    .mini-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+
+    .alert-item {
+      font-size: 12px; padding: 9px 11px; background: #080f1d;
+      border: 1px solid var(--border); border-left: 3px solid var(--cyan);
+      border-radius: 8px; line-height: 1.45;
+    }
+
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(2, 6, 23, 0.85);
+      backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center; z-index: 90; padding: 20px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-card {
+      background: var(--surface); border: 1px solid var(--border-strong);
+      border-radius: 14px; max-width: 780px; width: 100%; overflow: hidden;
+    }
+    .modal-card img { width: 100%; max-height: 70vh; object-fit: contain; background: #000; display: block; }
+    .modal-foot { padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">RG</div>
+      <div>
+        <h1>Authority Monitoring Portal</h1>
+        <p>Live Incident Dispatch, Map Verification &amp; Case Resolution</p>
+      </div>
+    </div>
+
+    <div class="kpi-strip">
+      <span class="stat-pill"><span class="pulse-dot"></span> Live Users: <strong id="kpi-live-users">1</strong></span>
+      <span class="stat-pill">Report Files: <strong id="kpi-report-files">0</strong></span>
+      <span class="stat-pill">Confirmations: <strong id="kpi-confirmations">0</strong></span>
+      <span class="stat-pill">Critical/High: <strong id="kpi-urgent">0</strong></span>
+      <span class="stat-pill">Resolved: <strong id="kpi-resolved">0</strong></span>
+      <a class="nav-btn" href="/">← Dashcam &amp; Demo Studio</a>
+    </div>
+  </header>
+
+  <main class="main-grid">
+    <div id="map"></div>
+
+    <aside id="sidebar">
+      <div class="toolbar">
+        <input type="text" id="search-input" placeholder="Search road or authority..." />
+        <select id="filter-status">
+          <option value="ALL">All Statuses</option>
+          <option value="OPEN">OPEN</option>
+          <option value="ACKNOWLEDGED">ACKNOWLEDGED</option>
+          <option value="RESOLVED">RESOLVED</option>
+        </select>
+        <select id="filter-severity">
+          <option value="ALL">All Severities</option>
+          <option value="CRITICAL">CRITICAL</option>
+          <option value="HIGH">HIGH</option>
+          <option value="MEDIUM">MEDIUM</option>
+          <option value="LOW">LOW</option>
+        </select>
+      </div>
+
+      <div class="scroll-area">
+        <div class="section-hdr">
+          <span>Filed Road Incidents</span>
+          <span id="visible-count">0 shown</span>
+        </div>
+        <div id="incidents-list" style="display:flex;flex-direction:column;gap:10px;">Loading...</div>
+
+        <div class="section-hdr" style="margin-top:10px;">
+          <span>Dispatched Authority Alerts</span>
+          <span id="alerts-count">0 alerts</span>
+        </div>
+        <div id="alerts-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div class="modal-backdrop" id="preview-modal">
+    <div class="modal-card">
+      <img id="modal-img" alt="Incident evidence" />
+      <div class="modal-foot">
+        <div id="modal-caption"></div>
+        <button class="mini-btn" id="modal-close-btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const CLIENT_ID = (() => {
+      let id = sessionStorage.getItem("rg_dash_id");
+      if (!id) {
+        id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2);
+        sessionStorage.setItem("rg_dash_id", id);
+      }
+      return id;
+    })();
+
+    const map = L.map("map").setView([20.5937, 78.9629], 5);
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+    const markersLayer = L.layerGroup().addTo(map);
+    const markerById = new Map();
+    let hasCenteredMap = false;
+    let cachedIncidents = [];
+
+    const sevColors = { CRITICAL: "#ef4444", HIGH: "#f97316", MEDIUM: "#eab308", LOW: "#3b82f6" };
+
+    function escapeHtml(str) {
+      return String(str ?? "").replace(/[&<>"']/g, (m) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    async function updateStatus(id, status) {
+      const form = new FormData();
+      form.append("status", status);
+      await fetch(`/api/incidents/${id}/status`, { method: "PATCH", body: form });
+      loadData();
+    }
+
+    function focusIncident(id) {
+      const m = markerById.get(id);
+      if (m) {
+        map.flyTo(m.getLatLng(), 15, { duration: 0.6 });
+        m.openPopup();
+      }
+    }
+
+    function renderIncidents() {
+      const q = document.getElementById("search-input").value.trim().toLowerCase();
+      const st = document.getElementById("filter-status").value;
+      const sv = document.getElementById("filter-severity").value;
+
+      const filtered = cachedIncidents.filter((inc) => {
+        if (st !== "ALL" && inc.status !== st) return false;
+        if (sv !== "ALL" && inc.severity !== sv) return false;
+        if (q) {
+          const hay = `${inc.road_name} ${inc.authority_name} ${inc.damage_type} ${inc.id}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      document.getElementById("visible-count").textContent = `${filtered.length} shown`;
+      markersLayer.clearLayers();
+      markerById.clear();
+
+      const listEl = document.getElementById("incidents-list");
+      listEl.innerHTML = filtered.length
+        ? ""
+        : `<p style="color:var(--muted);font-size:13px;">No road incidents match the active filter.</p>`;
+
+      filtered.forEach((inc, idx) => {
+        if (!hasCenteredMap && idx === 0) {
+          map.setView([inc.lat, inc.lon], 12);
+          hasCenteredMap = true;
+        }
+        const marker = L.circleMarker([inc.lat, inc.lon], {
+          radius: 9,
+          color: sevColors[inc.severity] || "#fff",
+          fillOpacity: 0.85
+        })
+          .bindPopup(`<b>${escapeHtml(inc.damage_type)} (${escapeHtml(inc.severity)})</b><br>${escapeHtml(inc.road_name)}<br>Authority: ${escapeHtml(inc.authority_name)}`)
+          .addTo(markersLayer);
+        markerById.set(inc.id, marker);
+
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `
+          <img src="${escapeHtml(inc.image_path)}" alt="evidence" />
+          <div style="flex:1;min-width:0;">
+            <div>
+              <span class="pill ${escapeHtml(inc.severity)}">${escapeHtml(inc.severity)}</span>
+              <strong style="margin-left:4px;">${escapeHtml(inc.damage_type)}</strong> — ${escapeHtml(inc.road_name)}
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin-top:4px;line-height:1.45;">
+              Authority: <b style="color:#e2e8f0;">${escapeHtml(inc.authority_name)}</b><br/>
+              Confirmations: ${inc.confirmations} · Bumps: ${inc.bumped_count} · Conf: ${(inc.max_confidence * 100).toFixed(0)}%
+            </div>
+            <div class="card-actions">
+              <select>
+                <option value="OPEN" ${inc.status === "OPEN" ? "selected" : ""}>OPEN</option>
+                <option value="ACKNOWLEDGED" ${inc.status === "ACKNOWLEDGED" ? "selected" : ""}>ACKNOWLEDGED</option>
+                <option value="RESOLVED" ${inc.status === "RESOLVED" ? "selected" : ""}>RESOLVED</option>
+              </select>
+              <button type="button" class="mini-btn locate-btn">Locate on Map</button>
+            </div>
+          </div>`;
+
+        card.querySelector("img").addEventListener("click", () => {
+          document.getElementById("modal-img").src = inc.image_path;
+          document.getElementById("modal-caption").textContent = `${inc.damage_type} (${inc.severity}) — ${inc.road_name}`;
+          document.getElementById("preview-modal").classList.add("open");
+        });
+        card.querySelector("select").addEventListener("change", (e) => updateStatus(inc.id, e.target.value));
+        card.querySelector(".locate-btn").addEventListener("click", () => focusIncident(inc.id));
+        listEl.appendChild(card);
+      });
+    }
+
+    async function loadData() {
+      try {
+        const [, statsRes, incRes] = await Promise.all([
+          fetch("/api/presence", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ client_id: CLIENT_ID, mode: "authority", page: "dashboard" })
+          }),
+          fetch("/api/stats"),
+          fetch("/api/incidents")
+        ]);
+
+        if (statsRes.ok) {
+          const s = await statsRes.json();
+          document.getElementById("kpi-live-users").textContent = String(s.live_users ?? 1);
+          document.getElementById("kpi-report-files").textContent = String(s.total_report_files ?? 0);
+          document.getElementById("kpi-confirmations").textContent = String(s.total_confirmations ?? 0);
+          document.getElementById("kpi-urgent").textContent = String((s.critical_incidents ?? 0) + (s.high_incidents ?? 0));
+          document.getElementById("kpi-resolved").textContent = String(s.resolved_incidents ?? 0);
+        }
+
+        if (incRes.ok) {
+          const { incidents, alerts } = await incRes.json();
+          cachedIncidents = incidents || [];
+          renderIncidents();
+
+          document.getElementById("alerts-count").textContent = `${(alerts || []).length} alerts`;
+          document.getElementById("alerts-list").innerHTML = (alerts || []).length
+            ? alerts
+                .map((a) => `<div class="alert-item"><b>${escapeHtml(a.authority_name)}</b> [${escapeHtml(a.channel)}]<br>${escapeHtml(a.message)}</div>`)
+                .join("")
+            : `<p style="color:var(--muted);font-size:12px;">No authority alerts dispatched yet.</p>`;
+        }
+      } catch (err) {
+        console.warn("Dashboard refresh failed:", err);
+      }
+    }
+
+    document.getElementById("search-input").addEventListener("input", renderIncidents);
+    document.getElementById("filter-status").addEventListener("change", renderIncidents);
+    document.getElementById("filter-severity").addEventListener("change", renderIncidents);
+    document.getElementById("modal-close-btn").addEventListener("click", () => {
+      document.getElementById("preview-modal").classList.remove("open");
+    });
+    document.getElementById("preview-modal").addEventListener("click", (e) => {
+      if (e.target.id === "preview-modal") e.currentTarget.classList.remove("open");
+    });
+
+    loadData();
+    setInterval(loadData, 5000);
+  </script>
+</body>
+</html>

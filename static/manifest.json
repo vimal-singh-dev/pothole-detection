@@ -1,0 +1,9 @@
+{
+  "name": "RoadGuard Dashcam AI",
+  "short_name": "RoadGuard",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0a0d12",
+  "theme_color": "#111827",
+  "orientation": "landscape"
+}

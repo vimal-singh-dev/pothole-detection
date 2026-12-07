@@ -1,0 +1,24 @@
+# Python & Virtual Environments
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+
+# Training Datasets, Runs & Large Weights
+road-monitor/datasets/
+road-monitor/runs/
+road-monitor/*.pt
+*.zip
+*.zip.part
+
+# Runtime Database & Uploaded Evidence
+road_monitor.db
+road_monitor.db-*
+uploads/
+
+# Environment & OS Files
+.env
+.DS_Store
+Thumbs.db
