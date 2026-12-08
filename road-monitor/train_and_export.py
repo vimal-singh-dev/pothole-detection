@@ -1,3 +1,4 @@
+import argparse
 import os
 import random
 import shutil
@@ -16,6 +17,10 @@ FIGSHARE_ARTICLE_ID = 21431547
 TARGET_ZIP = "RDD2022_India.zip"
 ARCHIVE_ZIP = "RDD2022_released_through_CRDDC2022.zip"
 INNER_ZIP_SUFFIX = "/India.zip"
+IVCNZ_URL = "https://github.com/jaygala24/pothole-detection/releases/download/v1.0.0/Pothole.Dataset.IVCNZ.zip"
+IVCNZ_ZIP = "Pothole.Dataset.IVCNZ.zip"
+IVCNZ_DIR_NAME = "ivcnz_potholes"
+DATASET_VERSION = "v2_rdd_ivcnz_neg10"
 CLASSES = ["D00", "D10", "D20", "D40"]  # Long. Crack, Trans. Crack, Alligator Crack, Pothole
 IMAGE_EXTS = {".jpg", ".jpeg", ".png"}
 
@@ -219,6 +224,33 @@ def download_rdd2022():
         extract_marker.touch()
 
 
+def download_closeup_potholes():
+    """Download and extract close-up / wet pothole dataset (IVCNZ) to complement dashcam views."""
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    zip_path = RAW_DIR / IVCNZ_ZIP
+    if zip_path.exists() and not zipfile.is_zipfile(zip_path):
+        print(f"Removing corrupted archive: {zip_path}")
+        zip_path.unlink()
+
+    if not zip_path.exists():
+        print(f"Downloading close-up pothole dataset ({IVCNZ_ZIP})...")
+        head = requests.head(IVCNZ_URL, allow_redirects=True, timeout=30)
+        head.raise_for_status()
+        total_size = int(head.headers.get("Content-Length", "0"))
+        if total_size <= 0:
+            raise RuntimeError(f"Could not determine size for {IVCNZ_URL}")
+        _stream_to_file(IVCNZ_URL, zip_path, total_size)
+
+    ivcnz_dir = RAW_DIR / IVCNZ_DIR_NAME
+    extract_marker = ivcnz_dir / ".extracted"
+    if not extract_marker.exists():
+        print("Extracting close-up pothole dataset...")
+        ivcnz_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            zf.extractall(ivcnz_dir)
+        extract_marker.touch()
+
+
 def _resolve_image_for_xml(xml_path: Path, images_by_key: dict[str, Path]) -> Path | None:
     """Resolve the matching image for a PascalVOC XML, preferring sibling images/ directory."""
     if xml_path.parent.name == "xmls" and xml_path.parent.parent.name == "annotations":
@@ -230,23 +262,72 @@ def _resolve_image_for_xml(xml_path: Path, images_by_key: dict[str, Path]) -> Pa
     return images_by_key.get(xml_path.stem)
 
 
+def _collect_ivcnz_pairs(ivcnz_dir: Path) -> list[tuple[Path, str, str]]:
+    """Collect close-up pothole pairs from IVCNZ YOLO labels, remapping class 0 -> D40 (3)."""
+    if not ivcnz_dir.exists():
+        return []
+    images_by_stem = {
+        p.stem: p
+        for p in ivcnz_dir.rglob("*")
+        if p.is_file() and p.suffix.lower() in IMAGE_EXTS
+    }
+    pothole_cls_id = CLASSES.index("D40")
+    results = []
+    for txt_path in sorted(ivcnz_dir.rglob("*.txt")):
+        if txt_path.stem.lower() == "classes":
+            continue
+        img_path = images_by_stem.get(txt_path.stem)
+        if not img_path:
+            continue
+        remapped_lines = []
+        for raw_line in txt_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = raw_line.strip().split()
+            if len(parts) != 5:
+                continue
+            try:
+                cx, cy, bw, bh = (float(v) for v in parts[1:])
+            except ValueError:
+                continue
+            cx = max(0.0, min(1.0, cx))
+            cy = max(0.0, min(1.0, cy))
+            bw = max(0.0, min(1.0, bw))
+            bh = max(0.0, min(1.0, bh))
+            if bw > 0 and bh > 0:
+                remapped_lines.append(f"{pothole_cls_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
+        if remapped_lines:
+            out_stem = f"ivcnz_{img_path.stem}"
+            results.append((img_path, "\n".join(remapped_lines), out_stem))
+    return results
+
+
 def convert_voc_to_yolo():
-    if (YOLO_DIR / "data.yaml").exists():
-        print("YOLO dataset already prepared.")
+    version_file = YOLO_DIR / ".dataset_version"
+    if (
+        (YOLO_DIR / "data.yaml").exists()
+        and version_file.exists()
+        and version_file.read_text(encoding="utf-8").strip() == DATASET_VERSION
+    ):
+        print("YOLO dataset already prepared (v2).")
         return
+
+    if YOLO_DIR.exists():
+        shutil.rmtree(YOLO_DIR)
 
     for split in ("train", "val"):
         (YOLO_DIR / "images" / split).mkdir(parents=True, exist_ok=True)
         (YOLO_DIR / "labels" / split).mkdir(parents=True, exist_ok=True)
 
+    india_root = RAW_DIR / "India"
+    voc_search_root = india_root if india_root.exists() else RAW_DIR
     images_by_key = {
         p.stem: p
-        for p in RAW_DIR.rglob("*")
+        for p in voc_search_root.rglob("*")
         if p.is_file() and p.suffix.lower() in IMAGE_EXTS
     }
 
-    pairs = []
-    for xml_path in sorted(RAW_DIR.rglob("*.xml")):
+    pairs: list[tuple[Path, str, str]] = []
+    bg_pairs: list[tuple[Path, str, str]] = []
+    for xml_path in sorted(voc_search_root.rglob("*.xml")):
         img_path = _resolve_image_for_xml(xml_path, images_by_key)
         if not img_path:
             continue
@@ -292,21 +373,35 @@ def convert_voc_to_yolo():
                 yolo_lines.append(f"{cls_id} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
 
         if yolo_lines:
-            pairs.append((img_path, "\n".join(yolo_lines)))
+            pairs.append((img_path, "\n".join(yolo_lines), img_path.stem))
+        else:
+            bg_pairs.append((img_path, "", img_path.stem))
+
+    ivcnz_pairs = _collect_ivcnz_pairs(RAW_DIR / IVCNZ_DIR_NAME)
+    if ivcnz_pairs:
+        print(f"Merging {len(ivcnz_pairs)} close-up pothole images (IVCNZ -> D40)...")
+        pairs.extend(ivcnz_pairs)
 
     if not pairs:
-        raise RuntimeError("No valid annotated image/XML pairs found!")
+        raise RuntimeError("No valid annotated image pairs found!")
 
-    random.seed(42)
-    random.shuffle(pairs)
+    # Include ~10% clean road background images as negative examples to reduce background false positives
+    rng = random.Random(42)
+    neg_count = min(len(bg_pairs), max(1, int(len(pairs) * 0.10)))
+    if neg_count > 0:
+        sampled_bg = rng.sample(bg_pairs, neg_count)
+        print(f"Adding {len(sampled_bg)} clean road background images as negative samples...")
+        pairs.extend(sampled_bg)
+
+    rng.shuffle(pairs)
     split_idx = int(len(pairs) * 0.85)
     splits = {"train": pairs[:split_idx], "val": pairs[split_idx:]}
 
-    print(f"Converting {len(pairs)} annotated images to YOLO format...")
+    print(f"Preparing {len(pairs)} total images ({split_idx} train, {len(pairs) - split_idx} val)...")
     for split, items in splits.items():
-        for img_path, label_text in items:
-            shutil.copy2(img_path, YOLO_DIR / "images" / split / img_path.name)
-            (YOLO_DIR / "labels" / split / f"{img_path.stem}.txt").write_text(
+        for img_path, label_text, out_stem in items:
+            shutil.copy2(img_path, YOLO_DIR / "images" / split / f"{out_stem}{img_path.suffix.lower()}")
+            (YOLO_DIR / "labels" / split / f"{out_stem}.txt").write_text(
                 label_text, encoding="utf-8"
             )
 
@@ -318,21 +413,28 @@ def convert_voc_to_yolo():
         f"names: {CLASSES}\n"
     )
     (YOLO_DIR / "data.yaml").write_text(yaml_content, encoding="utf-8")
+    version_file.write_text(DATASET_VERSION, encoding="utf-8")
 
 
 def train_and_export():
     device = 0 if torch.cuda.is_available() else "cpu"
     workers = 0 if os.name == "nt" else 2
-    model = YOLO(str(BASE_DIR / "yolov8n.pt"))
+    model = YOLO(str(BASE_DIR / "yolov8s.pt"))
     results = model.train(
         data=str(YOLO_DIR / "data.yaml"),
-        epochs=35,
+        epochs=80,
+        patience=20,
         imgsz=640,
         batch=8,
+        scale=0.85,
+        mosaic=1.0,
+        copy_paste=0.1,
+        hsv_s=0.7,
+        hsv_v=0.5,
         device=device,
         workers=workers,
         project=str(BASE_DIR / "runs"),
-        name="rdd_yolov8n",
+        name="rdd_yolov8s",
         exist_ok=True,
     )
     best_pt = Path(results.save_dir) / "weights" / "best.pt"
@@ -347,6 +449,12 @@ def train_and_export():
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Prepare RDD2022 + close-up pothole dataset and train YOLOv8.")
+    parser.add_argument("--prepare-only", action="store_true", help="Download and prepare dataset without running training.")
+    args = parser.parse_args()
+
     download_rdd2022()
+    download_closeup_potholes()
     convert_voc_to_yolo()
-    train_and_export()
+    if not args.prepare_only:
+        train_and_export()

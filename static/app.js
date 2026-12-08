@@ -2,7 +2,7 @@ const CLASSES = ["D00 (Long. Crack)", "D10 (Trans. Crack)", "D20 (Alligator)", "
 const CLASS_CODES = ["D00", "D10", "D20", "D40"];
 const COLORS = ["#facc15", "#fb923c", "#f97316", "#ef4444"];
 const MODEL_SIZE = 640;
-const CONF_THRESHOLD = 0.35;
+let confThreshold = 0.25;
 const IOU_THRESHOLD = 0.45;
 
 const video = document.getElementById("video");
@@ -30,6 +30,8 @@ const toggleCamBtn = document.getElementById("toggle-cam-btn");
 const autoReportWrap = document.getElementById("auto-report-wrap");
 const autoReportChk = document.getElementById("auto-report-chk");
 const rescanBtn = document.getElementById("rescan-btn");
+const confSlider = document.getElementById("conf-slider");
+const confValLabel = document.getElementById("conf-val-label");
 
 const videoBar = document.getElementById("video-bar");
 const vidPlayBtn = document.getElementById("vid-play-btn");
@@ -309,7 +311,7 @@ function decodeYolo(output, scale, padX, padY, mw, mh) {
 
   for (let i = 0; i < numAnchors; i++) {
     let bestCls = -1;
-    let bestScore = CONF_THRESHOLD;
+    let bestScore = confThreshold;
     for (let c = 0; c < CLASS_CODES.length; c++) {
       const score = data[(4 + c) * numAnchors + i];
       if (score > bestScore) {
@@ -400,7 +402,7 @@ function drawDetections() {
 
 function renderDetectionChips() {
   if (!currentDetections.length) {
-    detListEl.innerHTML = `<span style="font-size:12px;color:var(--muted);">No damage detected above ${(CONF_THRESHOLD * 100).toFixed(0)}% threshold on this frame.</span>`;
+    detListEl.innerHTML = `<span style="font-size:12px;color:var(--muted);">No damage detected above ${(confThreshold * 100).toFixed(0)}% threshold on this frame.</span>`;
     fileReportBtn.disabled = true;
     fileReportBtn.textContent = "Click to File Report";
     return;
@@ -717,6 +719,13 @@ vidLoopChk.addEventListener("change", () => {
 });
 
 rescanBtn.addEventListener("click", () => runInferenceOnCurrentMedia());
+if (confSlider) {
+  confSlider.addEventListener("input", () => {
+    confThreshold = Number(confSlider.value) / 100;
+    if (confValLabel) confValLabel.textContent = `${confSlider.value}%`;
+    runInferenceOnCurrentMedia();
+  });
+}
 locationPresetEl.addEventListener("change", () => updateHudCoords());
 
 toggleCamBtn.addEventListener("click", async () => {

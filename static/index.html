@@ -671,6 +671,10 @@
             <input type="checkbox" id="auto-report-chk" checked />
             Auto-Report Live
           </label>
+          <label class="check-pill" title="Minimum detection confidence">
+            <span>Conf: <strong id="conf-val-label">25%</strong></span>
+            <input type="range" id="conf-slider" min="10" max="80" step="5" value="25" style="width:78px;accent-color:var(--accent);cursor:pointer;" />
+          </label>
           <button class="btn" id="rescan-btn" title="Run AI inference on current frame">Scan Frame</button>
         </div>
       </div>
